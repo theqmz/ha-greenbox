@@ -56,6 +56,10 @@ While a client is connected and subscribed to `ff05`, the box sends every regist
 
 Because the schedule is stored in UTC, the local on time shifts by one hour when daylight saving time changes, unless the app or Home Assistant writes it again. How the box knows the current time is not known yet.
 
+### After a power cut
+
+Seen on one box (`f`=3, `r`=1) in two tests. After power returns, the box starts dark: `O`=0 and all three channels 0, whatever the light was before. While connected, it then sends each register **at most once** (a handful per connection, never `O`) instead of the usual loop, and stays that way (more than 20 minutes in one test). Reconnecting, reading `ff05` or writing another register (`D`) does not change this. Writing `O` (we wrote `O=0`) or pressing the light button starts the loop at once, and it keeps running across reconnects. Values sent in this state are not reliable: a read of `ff05` returned `O=3` while the light was dark.
+
 ### Light presets in the app
 
 | App preset | `1` | `2` | `3` |

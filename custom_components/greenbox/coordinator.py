@@ -7,7 +7,7 @@ otherwise the phone app could no longer reach it.
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
@@ -16,6 +16,7 @@ from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .protocol import CHANNELS, CHAR_REGISTERS, REG_STATUS, REG_WATER, build_frame, parse_frame
 
@@ -24,6 +25,19 @@ _LOGGER = logging.getLogger(__name__)
 UPDATE_INTERVAL = timedelta(minutes=5)
 READ_TIMEOUT = 8.0
 REQUIRED = (REG_STATUS, REG_WATER, *CHANNELS)
+
+
+def notification_loop_missing(counts: dict[str, int]) -> bool:
+    """True if the box is connected and talking, but not cycling through its registers.
+
+    After a power cut the box sends a few registers once each, never O, and then
+    stays quiet until register O is written (light switched in the app, at the
+    device or over BLE). With a running loop every register, O included, arrives
+    10-12 times within READ_TIMEOUT, so a single repeat or a single O rules this
+    state out. Nothing received at all is left alone: that is more likely a radio
+    problem, and the next poll tries again.
+    """
+    return bool(counts) and REG_STATUS not in counts and max(counts.values()) <= 1
 
 type GreenBoxConfigEntry = ConfigEntry[GreenBoxCoordinator]
 
@@ -35,6 +49,9 @@ class GreenBoxCoordinator(DataUpdateCoordinator[dict[str, int]]):
         )
         self.address = address
         self._lock = asyncio.Lock()
+        # When the notification loop was last restarted (see _wake); shown by a diagnostic sensor
+        # so that automations can tell "light off after a power cut" from "switched off by someone".
+        self.last_wake: datetime | None = None
 
     async def _async_update_data(self) -> dict[str, int]:
         try:
@@ -56,6 +73,7 @@ class GreenBoxCoordinator(DataUpdateCoordinator[dict[str, int]]):
                 raise UpdateFailed("GreenBox not in Bluetooth range")
             client = await establish_connection(BleakClientWithServiceCache, device, device.name or "GreenBox")
             registers: dict[str, int] = {}
+            counts: dict[str, int] = {}
             done = asyncio.Event()
             sent = not frames
 
@@ -64,6 +82,7 @@ class GreenBoxCoordinator(DataUpdateCoordinator[dict[str, int]]):
                 if parsed is None:
                     return
                 registers[parsed[0]] = parsed[1]
+                counts[parsed[0]] = counts.get(parsed[0], 0) + 1
                 # After a write, only trust values reported after the write went out.
                 if sent and all(r in registers for r in REQUIRED) and len(registers) >= 12:
                     done.set()
@@ -74,12 +93,43 @@ class GreenBoxCoordinator(DataUpdateCoordinator[dict[str, int]]):
                     await client.write_gatt_char(CHAR_REGISTERS, frame, response=False)
                 if frames:
                     registers.clear()
+                    counts.clear()
                     sent = True
                 try:
                     await asyncio.wait_for(done.wait(), READ_TIMEOUT)
                 except TimeoutError:
+                    if client.is_connected and notification_loop_missing(counts):
+                        # Before concluding, give a lossy link a second window to show a repeat or O.
+                        try:
+                            await asyncio.wait_for(done.wait(), READ_TIMEOUT)
+                        except TimeoutError:
+                            if client.is_connected and notification_loop_missing(counts):
+                                await self._wake(client, counts, done)
                     if not all(r in registers for r in REQUIRED):
                         raise UpdateFailed(f"Incomplete data from GreenBox: {registers}") from None
             finally:
                 await client.disconnect()
             return registers
+
+    async def _wake(self, client, counts: dict[str, int], done: asyncio.Event) -> None:
+        """Restart the box's notification loop by writing O=0 (light off) once.
+
+        Writing O is what restarts the loop; the value written is always "off", so the
+        wake-up can never switch the light on (e.g. when the dark period began during
+        the power cut). A box coming back from a power cut starts dark with all LED
+        channels at 0, so this does not change what is visible. Values the box sends
+        in this state are not reliable (O=3 was seen while the light was dark), so they
+        are not used. Whoever controls the light (app, automation) switches it on again.
+        """
+        _LOGGER.warning(
+            "GreenBox %s sent each register only once (%s) and no notification loop, "
+            "as after a power cut; writing O=0 (light off) once to restart it",
+            self.address,
+            ", ".join(sorted(counts)),
+        )
+        await client.write_gatt_char(CHAR_REGISTERS, build_frame(REG_STATUS, 0), response=False)
+        self.last_wake = dt_util.utcnow()
+        try:
+            await asyncio.wait_for(done.wait(), READ_TIMEOUT)
+        except TimeoutError:
+            _LOGGER.warning("GreenBox %s: notification loop did not start after writing O", self.address)
