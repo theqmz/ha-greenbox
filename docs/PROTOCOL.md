@@ -60,6 +60,8 @@ Because the schedule is stored in UTC, the local on time shifts by one hour when
 
 Seen on one box (`f`=3, `r`=1) in two tests. After power returns, the box starts dark: `O`=0 and all three channels 0, whatever the light was before. While connected, it then sends each register **at most once** (a handful per connection, never `O`) instead of the usual loop, and stays that way (more than 20 minutes in one test). Reconnecting, reading `ff05` or writing another register (`D`) does not change this. Writing `O` (we wrote `O=0`) or pressing the light button starts the loop at once, and it keeps running across reconnects. Values sent in this state are not reliable: a read of `ff05` returned `O=3` while the light was dark.
 
+Further power-cut tests on the same firmware (December 2026) yielded incomplete notification sets including `{'2': 0, '3': 0, 'O': 3}` and `{'f': 3, 'r': 1}`. In each case a prompt subsequent connection succeeded in detecting and waking the sleeping notification loop. A lone `O` in an incomplete set is not proof of recovery, but neither is it sufficient evidence to safely issue a wake. Retry on a new connection, keep wake detection conservative, and discard pre-wake data after writing `O=0`.
+
 ### Light presets in the app
 
 | App preset | `1` | `2` | `3` |

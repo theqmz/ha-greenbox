@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import GreenBoxConfigEntry
@@ -23,11 +24,19 @@ class GreenBoxWeekendSchedule(GreenBoxEntity, SwitchEntity):
     _attr_translation_key = "weekend_schedule"
 
     @property
-    def is_on(self) -> bool:
-        return self.coordinator.data[REG_WEEKEND_HOURS] > 0
+    def available(self) -> bool:
+        return super().available and REG_WEEKEND_HOURS in (self.coordinator.data or {})
+
+    @property
+    def is_on(self) -> bool | None:
+        hours = (self.coordinator.data or {}).get(REG_WEEKEND_HOURS)
+        return hours > 0 if hours is not None else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        hours = max(MIN_HOURS, self.coordinator.data[REG_WEEKDAY_HOURS])
+        weekday_hours = (self.coordinator.data or {}).get(REG_WEEKDAY_HOURS)
+        if weekday_hours is None:
+            raise HomeAssistantError("GreenBox weekday schedule is not available yet; try again after the next update")
+        hours = max(MIN_HOURS, weekday_hours)
         await self.coordinator.async_write({REG_WEEKEND_HOURS: hours})
 
     async def async_turn_off(self, **kwargs: Any) -> None:
