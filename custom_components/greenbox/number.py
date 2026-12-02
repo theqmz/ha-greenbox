@@ -38,9 +38,13 @@ class GreenBoxDuration(GreenBoxEntity, NumberEntity):
         self._register = register
 
     @property
+    def available(self) -> bool:
+        return super().available and self._register in (self.coordinator.data or {})
+
+    @property
     def native_value(self) -> int | None:
         # 0 on the weekend means "no separate weekend schedule", shown as unknown here.
-        return self.coordinator.data[self._register] or None
+        return (self.coordinator.data or {}).get(self._register) or None
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_write({self._register: int(value)})

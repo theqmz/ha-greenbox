@@ -47,8 +47,13 @@ class GreenBoxStartTime(GreenBoxEntity, TimeEntity):
         self._register = register
 
     @property
-    def native_value(self) -> time:
-        return utc_hhmm_to_local(self.coordinator.data[self._register])
+    def available(self) -> bool:
+        return super().available and self._register in (self.coordinator.data or {})
+
+    @property
+    def native_value(self) -> time | None:
+        value = (self.coordinator.data or {}).get(self._register)
+        return utc_hhmm_to_local(value) if value is not None else None
 
     async def async_set_value(self, value: time) -> None:
         await self.coordinator.async_write({self._register: local_to_utc_hhmm(value)})

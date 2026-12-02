@@ -1,8 +1,10 @@
-"""Raw values of registers we have not decoded yet (diagnostic, to find water level etc.)."""
+"""Diagnostic sensors: raw values of registers we have not decoded yet, and the last restart after a power cut."""
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorEntity, SensorStateClass
+from datetime import datetime
+
+from homeassistant.components.sensor import RestoreSensor, SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -17,6 +19,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     async_add_entities(GreenBoxRawSensor(coordinator, reg) for reg in UNKNOWN_REGISTERS)
+    async_add_entities([GreenBoxRestartSensor(coordinator)])
 
 
 class GreenBoxRawSensor(GreenBoxEntity, SensorEntity):
@@ -33,3 +36,28 @@ class GreenBoxRawSensor(GreenBoxEntity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         return self.coordinator.data.get(self._register)
+
+
+class GreenBoxRestartSensor(GreenBoxEntity, RestoreSensor):
+    """When the box was last found without its notification loop (after a power cut) and woken up.
+
+    At that moment the integration writes O=0, so the light reports "off". Automations can
+    compare this time with a light change to tell a restart from someone switching it off.
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_translation_key = "restart_detected"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "restart_detected")
+        self._restored: datetime | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_wake or self._restored

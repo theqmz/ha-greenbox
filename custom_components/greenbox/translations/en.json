@@ -56,6 +56,11 @@
       "weekend_schedule": {
         "name": "Separate weekend schedule"
       }
+    },
+    "sensor": {
+      "restart_detected": {
+        "name": "Restart detected"
+      }
     }
   }
 }
